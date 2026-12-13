@@ -484,9 +484,9 @@ function initGameMatch(room: RoomInfo) {
   const firstPlayer = room.players[0];
   if (!firstPlayer) return;
 
-  room.deck = buildDeck();
+room.deck = buildDeck();
   room.discardPile = [];
-  room.winnerId = undefined;
+  delete room.winnerId;
   room.started = true;
   room.currentTurnIndex = 0;
   room.actionsRemaining = 3;
