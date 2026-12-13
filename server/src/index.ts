@@ -95,7 +95,8 @@ function makeCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let out = '';
   for (let i = 0; i < 4; i++) {
-    out += chars[Math.floor(Math.random() * chars.length)];
+    const ch = chars[Math.floor(Math.random() * chars.length)];
+    if (ch) out += ch;
   }
   return rooms.has(out) ? makeCode() : out;
 }
@@ -104,7 +105,12 @@ function shuffle<T>(arr: T[]): T[] {
   const copy = [...arr];
   for (let i = copy.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
+    const itemI = copy[i];
+    const itemJ = copy[j];
+    if (itemI !== undefined && itemJ !== undefined) {
+      copy[i] = itemJ;
+      copy[j] = itemI;
+    }
   }
   return copy;
 }
@@ -301,6 +307,7 @@ function tryBlockWithJustSayNo(
   const jsnIndex = victim.hand.findIndex((c) => c.actionType === 'JUST_SAY_NO');
   if (jsnIndex === -1) return false;
   const [jsnCard] = victim.hand.splice(jsnIndex, 1);
+  if (!jsnCard) return false;
   room.discardPile.push(jsnCard);
   addLog(room, `🛡️ تصدى ${victim.name} لـ (${actionLabel}) من ${attacker.name} بكرت "ارفض!"`);
   return true;
@@ -363,6 +370,8 @@ function syncRoom(room: RoomInfo) {
 }
 
 function startNextTurn(room: RoomInfo) {
+  if (room.players.length === 0) return;
+
   const prev = room.players[room.currentTurnIndex];
   if (prev) prev.rentMultiplier = 1;
 
@@ -370,6 +379,8 @@ function startNextTurn(room: RoomInfo) {
   room.actionsRemaining = 3;
   room.mustDiscard = false;
   const next = room.players[room.currentTurnIndex];
+  if (!next) return;
+
   next.rentMultiplier = 1;
   const drawCount = next.hand.length === 0 ? 5 : 2;
   drawCards(room, next, drawCount);
@@ -401,21 +412,25 @@ function runBotTurn(room: RoomInfo, bot: PlayerInfo) {
       const propIndex = bot.hand.findIndex((c) => c.kind === 'PROPERTY' && c.color);
       if (propIndex !== -1) {
         const [card] = bot.hand.splice(propIndex, 1);
-        if (!bot.properties[card.color!]) bot.properties[card.color!] = [];
-        bot.properties[card.color!]!.push(card);
-        room.actionsRemaining--;
-        addLog(room, `🤖 أنزل ${bot.name} (${card.title}) في ممتلكاته`);
-        if (checkWinner(room, bot)) break;
+        if (card && card.color) {
+          if (!bot.properties[card.color]) bot.properties[card.color] = [];
+          bot.properties[card.color]!.push(card);
+          room.actionsRemaining--;
+          addLog(room, `🤖 أنزل ${bot.name} (${card.title}) في ممتلكاته`);
+          if (checkWinner(room, bot)) break;
+        }
         continue;
       }
 
       const passGoIdx = bot.hand.findIndex((c) => c.actionType === 'PASS_GO');
       if (passGoIdx !== -1) {
         const [card] = bot.hand.splice(passGoIdx, 1);
-        room.discardPile.push(card);
-        room.actionsRemaining--;
-        drawCards(room, bot, 2);
-        addLog(room, `🤖 لعب ${bot.name} "اسحب كرتين"`);
+        if (card) {
+          room.discardPile.push(card);
+          room.actionsRemaining--;
+          drawCards(room, bot, 2);
+          addLog(room, `🤖 لعب ${bot.name} "اسحب كرتين"`);
+        }
         continue;
       }
 
@@ -424,12 +439,14 @@ function runBotTurn(room: RoomInfo, bot: PlayerInfo) {
       const target = room.players.find((p) => p.id !== bot.id);
       if (rentIdx !== -1 && rentDue > 0 && target) {
         const [card] = bot.hand.splice(rentIdx, 1);
-        room.discardPile.push(card);
-        room.actionsRemaining--;
-        bot.rentMultiplier = 1;
-        if (!tryBlockWithJustSayNo(room, target, bot, `إيجار ${rentDue}M`)) {
-          const paid = collectMoneyFromPlayer(room, target, bot, rentDue);
-          addLog(room, `🤖 حصّل ${bot.name} إيجاراً بقيمة ${paid}M من ${target.name}`);
+        if (card) {
+          room.discardPile.push(card);
+          room.actionsRemaining--;
+          bot.rentMultiplier = 1;
+          if (!tryBlockWithJustSayNo(room, target, bot, `إيجار ${rentDue}M`)) {
+            const paid = collectMoneyFromPlayer(room, target, bot, rentDue);
+            addLog(room, `🤖 حصّل ${bot.name} إيجاراً بقيمة ${paid}M من ${target.name}`);
+          }
         }
         continue;
       }
@@ -437,9 +454,11 @@ function runBotTurn(room: RoomInfo, bot: PlayerInfo) {
       const moneyIdx = bot.hand.findIndex((c) => c.kind === 'MONEY');
       if (moneyIdx !== -1) {
         const [card] = bot.hand.splice(moneyIdx, 1);
-        bot.bank.push(card);
-        room.actionsRemaining--;
-        addLog(room, `🤖 أودع ${bot.name} (${card.title}) في بنكه`);
+        if (card) {
+          bot.bank.push(card);
+          room.actionsRemaining--;
+          addLog(room, `🤖 أودع ${bot.name} (${card.title}) في بنكه`);
+        }
         continue;
       }
 
@@ -462,6 +481,9 @@ function runBotTurn(room: RoomInfo, bot: PlayerInfo) {
 }
 
 function initGameMatch(room: RoomInfo) {
+  const firstPlayer = room.players[0];
+  if (!firstPlayer) return;
+
   room.deck = buildDeck();
   room.discardPile = [];
   room.winnerId = undefined;
@@ -478,12 +500,12 @@ function initGameMatch(room: RoomInfo) {
     drawCards(room, p, 5);
   }
 
-  drawCards(room, room.players[0], 2);
-  addLog(room, `بدأت الجولة! الدور عند ${room.players[0].name}`);
+  drawCards(room, firstPlayer, 2);
+  addLog(room, `بدأت الجولة! الدور عند ${firstPlayer.name}`);
   syncRoom(room);
 
-  if (room.players[0].isBot) {
-    runBotTurn(room, room.players[0]);
+  if (firstPlayer.isBot) {
+    runBotTurn(room, firstPlayer);
   }
 }
 
@@ -653,26 +675,29 @@ io.on('connection', (socket) => {
       const cardIndex = current.hand.findIndex((c) => c.id === data.cardId);
       if (cardIndex === -1) return;
       const card = current.hand[cardIndex];
+      if (!card) return;
 
       if (data.playAs === 'BANK') {
         if (card.kind === 'PROPERTY') {
           socket.emit('action:error', { message: 'لا يمكن وضع كرت العقار في البنك' });
           return;
         }
-        current.hand.splice(cardIndex, 1);
-        current.bank.push(card);
+        const [bankCard] = current.hand.splice(cardIndex, 1);
+        if (!bankCard) return;
+        current.bank.push(bankCard);
         room.actionsRemaining--;
-        addLog(room, `أودع ${current.name} (${card.title}) في بنكه`);
+        addLog(room, `أودع ${current.name} (${bankCard.title}) في بنكه`);
       } else if (data.playAs === 'PROPERTY') {
         if (card.kind !== 'PROPERTY' || !card.color) {
           socket.emit('action:error', { message: 'هذا الكرت ليس عقاراً' });
           return;
         }
-        current.hand.splice(cardIndex, 1);
-        if (!current.properties[card.color]) current.properties[card.color] = [];
-        current.properties[card.color]!.push(card);
+        const [propCard] = current.hand.splice(cardIndex, 1);
+        if (!propCard || !propCard.color) return;
+        if (!current.properties[propCard.color]) current.properties[propCard.color] = [];
+        current.properties[propCard.color]!.push(propCard);
         room.actionsRemaining--;
-        addLog(room, `أنزل ${current.name} (${card.title}) في ممتلكاته`);
+        addLog(room, `أنزل ${current.name} (${propCard.title}) في ممتلكاته`);
         checkWinner(room, current);
       } else if (data.playAs === 'ACTION') {
         if (card.kind !== 'ACTION') {
@@ -681,14 +706,16 @@ io.on('connection', (socket) => {
         }
 
         if (card.actionType === 'PASS_GO') {
-          current.hand.splice(cardIndex, 1);
-          room.discardPile.push(card);
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
           room.actionsRemaining--;
           drawCards(room, current, 2);
           addLog(room, `لعب ${current.name} "اسحب كرتين" وسحب كرتين إضافيين`);
         } else if (card.actionType === 'DOUBLE_THE_RENT') {
-          current.hand.splice(cardIndex, 1);
-          room.discardPile.push(card);
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
           room.actionsRemaining--;
           current.rentMultiplier *= 2;
           addLog(room, `⚡ فعّل ${current.name} مضاعفة الإيجار (x${current.rentMultiplier}) لكرت الإيجار القادم!`);
@@ -704,8 +731,9 @@ io.on('connection', (socket) => {
             return;
           }
 
-          current.hand.splice(cardIndex, 1);
-          room.discardPile.push(card);
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
           room.actionsRemaining--;
           current.rentMultiplier = 1;
 
@@ -726,8 +754,9 @@ io.on('connection', (socket) => {
             return;
           }
 
-          current.hand.splice(cardIndex, 1);
-          room.discardPile.push(card);
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
           room.actionsRemaining--;
 
           if (!tryBlockWithJustSayNo(room, target, current, 'صفقة قاضية')) {
@@ -757,16 +786,25 @@ io.on('connection', (socket) => {
             return;
           }
 
-          current.hand.splice(cardIndex, 1);
-          room.discardPile.push(card);
+          const myList = current.properties[myProp.color];
+          const targetList = target.properties[targetProp.color];
+          if (!myList || !targetList) return;
+
+          const [myCard] = myList.splice(myProp.index, 1);
+          const [targetCard] = targetList.splice(targetProp.index, 1);
+          if (!myCard || !targetCard) return;
+
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
           room.actionsRemaining--;
 
-          if (!tryBlockWithJustSayNo(room, target, current, 'صفقة قسرية')) {
-            const [myCard] = current.properties[myProp.color]!.splice(myProp.index, 1);
-            if (current.properties[myProp.color]!.length === 0) delete current.properties[myProp.color];
-
-            const [targetCard] = target.properties[targetProp.color]!.splice(targetProp.index, 1);
-            if (target.properties[targetProp.color]!.length === 0) delete target.properties[targetProp.color];
+          if (tryBlockWithJustSayNo(room, target, current, 'صفقة قسرية')) {
+            myList.splice(myProp.index, 0, myCard);
+            targetList.splice(targetProp.index, 0, targetCard);
+          } else {
+            if (myList.length === 0) delete current.properties[myProp.color];
+            if (targetList.length === 0) delete target.properties[targetProp.color];
 
             if (!current.properties[targetProp.color]) current.properties[targetProp.color] = [];
             current.properties[targetProp.color]!.push(targetCard);
@@ -781,8 +819,9 @@ io.on('connection', (socket) => {
             checkWinner(room, current) || checkWinner(room, target);
           }
         } else if (card.actionType === 'BIRTHDAY') {
-          current.hand.splice(cardIndex, 1);
-          room.discardPile.push(card);
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
           room.actionsRemaining--;
           addLog(room, `🎉 احتفل ${current.name} بعيد ميلاده وطلب 2M من كل لاعب!`);
 
@@ -798,8 +837,10 @@ io.on('connection', (socket) => {
             socket.emit('action:error', { message: 'اختر لاعباً مستهدفاً أولاً' });
             return;
           }
-          current.hand.splice(cardIndex, 1);
-          room.discardPile.push(card);
+
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
           room.actionsRemaining--;
 
           if (!tryBlockWithJustSayNo(room, target, current, 'حصار مالي')) {
@@ -819,13 +860,20 @@ io.on('connection', (socket) => {
             return;
           }
 
-          current.hand.splice(cardIndex, 1);
-          room.discardPile.push(card);
+          const targetList = target.properties[stolen.color];
+          if (!targetList) return;
+          const [stolenCard] = targetList.splice(stolen.index, 1);
+          if (!stolenCard) return;
+
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
           room.actionsRemaining--;
 
-          if (!tryBlockWithJustSayNo(room, target, current, 'صفقة ذكية')) {
-            const [stolenCard] = target.properties[stolen.color]!.splice(stolen.index, 1);
-            if (target.properties[stolen.color]!.length === 0) delete target.properties[stolen.color];
+          if (tryBlockWithJustSayNo(room, target, current, 'صفقة ذكية')) {
+            targetList.splice(stolen.index, 0, stolenCard);
+          } else {
+            if (targetList.length === 0) delete target.properties[stolen.color];
             if (!current.properties[stolen.color]) current.properties[stolen.color] = [];
             current.properties[stolen.color]!.push(stolenCard);
             addLog(room, `🕵️ سرق ${current.name} (${stolenCard.title}) من ${target.name}!`);
@@ -853,6 +901,7 @@ io.on('connection', (socket) => {
     if (idx === -1) return;
 
     const [discarded] = current.hand.splice(idx, 1);
+    if (!discarded) return;
     room.discardPile.push(discarded);
     addLog(room, `تخلص ${current.name} من (${discarded.title})`);
 
