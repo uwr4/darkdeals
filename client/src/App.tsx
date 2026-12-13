@@ -20,18 +20,26 @@ import {
   Volume2,
   VolumeX,
   Lock,
+  Download,
 } from 'lucide-react';
 
 const SERVER_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:4000';
 
 type SoundCue = 'card' | 'property' | 'lock' | 'dark' | 'kick' | 'win';
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
+
 function createSoundPlayer() {
   let ctx: AudioContext | null = null;
 
   const ensureCtx = () => {
     if (typeof window === 'undefined') return null;
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return null;
     if (!ctx) ctx = new AudioCtx();
     if (ctx.state === 'suspended') {
@@ -198,9 +206,41 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState('');
   const [muted, setMuted] = useState(false);
 
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isInstalled, setIsInstalled] = useState(false);
+  const [installTip, setInstallTip] = useState('');
+
   const playSoundRef = useRef(createSoundPlayer());
   const prevTopLogIdRef = useRef<string | null>(null);
   const prevWinnerIdRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const standalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+    if (standalone) setIsInstalled(true);
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+
+    const onAppInstalled = () => {
+      setIsInstalled(true);
+      setInstallPrompt(null);
+      setInstallTip('');
+    };
+
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, []);
 
   useEffect(() => {
     const s = io(SERVER_URL);
@@ -272,6 +312,24 @@ export default function App() {
     }
   }, [opponents, targetId]);
 
+  const handleInstallApp = async () => {
+    if (installPrompt) {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      if (choice.outcome === 'accepted') {
+        setIsInstalled(true);
+        setInstallPrompt(null);
+        setInstallTip('');
+      }
+      return;
+    }
+
+    setInstallTip(
+      'إذا لم تظهر نافذة التثبيت تلقائياً: افتح قائمة المتصفح (⋯ أو ⋮) واختر "تثبيت التطبيق" أو "إضافة إلى الشاشة الرئيسية".'
+    );
+    setTimeout(() => setInstallTip(''), 5000);
+  };
+
   const handleCreate = () => {
     socket?.emit('room:create', { playerName });
   };
@@ -318,6 +376,18 @@ export default function App() {
     socket?.emit('turn:pass', { roomId, token });
   };
 
+  const installAppButton = !isInstalled ? (
+    <button
+      type="button"
+      onClick={handleInstallApp}
+      className="rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-200 px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+      title="تثبيت Dark Deals كتطبيق على الجهاز"
+    >
+      <Download className="w-4 h-4 text-sky-300" />
+      <span>تثبيت التطبيق</span>
+    </button>
+  ) : null;
+
   const soundToggleButton = (
     <button
       type="button"
@@ -325,7 +395,11 @@ export default function App() {
       className="rounded-xl bg-slate-200/10 hover:bg-slate-200/20 border border-slate-200/15 text-slate-200 px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
       title={muted ? 'تشغيل المؤثرات الصوتية' : 'كتم المؤثرات الصوتية'}
     >
-      {muted ? <VolumeX className="w-4 h-4 text-rose-300" /> : <Volume2 className="w-4 h-4 text-sky-300" />}
+      {muted ? (
+        <VolumeX className="w-4 h-4 text-rose-300" />
+      ) : (
+        <Volume2 className="w-4 h-4 text-sky-300" />
+      )}
       <span>{muted ? 'الصوت مكتوم' : 'الصوت مفعّل'}</span>
     </button>
   );
@@ -337,22 +411,29 @@ export default function App() {
         className="min-h-screen bg-gradient-to-br from-[#060B19] via-[#0B152C] to-[#112042] text-slate-100 flex items-center justify-center p-4"
       >
         <div className="w-full max-w-md rounded-3xl bg-slate-900/75 border border-slate-200/15 backdrop-blur-xl p-8 shadow-2xl space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] text-slate-400">الفوز: {winTarget} مجموعات مقفلة</span>
-            {soundToggleButton}
+            <div className="flex items-center gap-2">
+              {installAppButton}
+              {soundToggleButton}
+            </div>
           </div>
 
           <div className="text-center space-y-2">
             <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-sky-500/15 border border-sky-300/20 text-sky-300 mb-1">
               <Building2 className="w-7 h-7" />
             </div>
-            <h1 className="text-2xl font-extrabold tracking-tight text-slate-50">
-              Dark Deals
-            </h1>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-50">Dark Deals</h1>
             <p className="text-sm text-slate-300/80">
               أكمل واقفل {winTarget} مجموعات من الأحياء والمحطات السعودية قبل خصومك للفوز!
             </p>
           </div>
+
+          {installTip && (
+            <div className="rounded-xl bg-sky-500/15 border border-sky-400/30 px-4 py-2.5 text-xs text-sky-200">
+              {installTip}
+            </div>
+          )}
 
           {errorMsg && (
             <div className="rounded-xl bg-rose-500/15 border border-rose-400/30 px-4 py-2.5 text-xs text-rose-200 flex items-center gap-2">
@@ -417,7 +498,7 @@ export default function App() {
         className="min-h-screen bg-gradient-to-br from-[#060B19] via-[#0B152C] to-[#112042] text-slate-100 flex items-center justify-center p-4"
       >
         <div className="w-full max-w-lg rounded-3xl bg-slate-900/75 border border-slate-200/15 backdrop-blur-xl p-7 shadow-2xl space-y-6">
-          <div className="flex items-center justify-between border-b border-slate-200/10 pb-4">
+          <div className="flex items-center justify-between border-b border-slate-200/10 pb-4 gap-2">
             <div>
               <h2 className="text-lg font-bold text-slate-100 flex items-center gap-2">
                 <Users className="w-5 h-5 text-sky-400" />
@@ -427,7 +508,8 @@ export default function App() {
                 يزيد حجم الورق تلقائياً مع زيادة اللاعبين • الفوز بـ {winTarget} مجموعات مقفلة
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {installAppButton}
               {soundToggleButton}
               <div className="rounded-2xl bg-slate-200/10 border border-slate-200/20 px-4 py-2 text-center">
                 <div className="text-[10px] text-slate-300">رمز الغرفة</div>
@@ -437,6 +519,12 @@ export default function App() {
               </div>
             </div>
           </div>
+
+          {installTip && (
+            <div className="rounded-xl bg-sky-500/15 border border-sky-400/30 px-4 py-2.5 text-xs text-sky-200">
+              {installTip}
+            </div>
+          )}
 
           {errorMsg && (
             <div className="rounded-xl bg-rose-500/15 border border-rose-400/30 px-4 py-2.5 text-xs text-rose-200">
@@ -526,9 +614,7 @@ export default function App() {
             </div>
             <div className="space-y-1">
               <h2 className="text-2xl font-black text-white">انتهت الجولة!</h2>
-              <p className="text-base text-sky-300 font-bold">
-                🏆 الفائز هو {winner.name}
-              </p>
+              <p className="text-base text-sky-300 font-bold">🏆 الفائز هو {winner.name}</p>
               <p className="text-xs text-slate-400">
                 أكمل وقفل {winTarget} مجموعات عقارية بنجاح
               </p>
@@ -568,6 +654,7 @@ export default function App() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {installAppButton}
           {soundToggleButton}
 
           {isMyTurn ? (
@@ -590,6 +677,12 @@ export default function App() {
           )}
         </div>
       </div>
+
+      {installTip && (
+        <div className="max-w-7xl mx-auto rounded-xl bg-sky-500/15 border border-sky-400/30 px-4 py-2.5 text-xs text-sky-200">
+          {installTip}
+        </div>
+      )}
 
       {errorMsg && (
         <div className="max-w-7xl mx-auto rounded-xl bg-rose-500/15 border border-rose-400/30 px-4 py-2.5 text-xs text-rose-200 flex items-center gap-2">
@@ -772,9 +865,7 @@ export default function App() {
       {/* My Hand */}
       <div className="max-w-7xl mx-auto rounded-2xl bg-slate-900/80 border border-slate-200/15 p-5 space-y-4">
         <div className="flex items-center justify-between">
-          <h3 className="font-bold text-slate-100">
-            كروتي ({state.myHand.length} / 7)
-          </h3>
+          <h3 className="font-bold text-slate-100">كروتي ({state.myHand.length} / 7)</h3>
           {state.mustDiscard && isMyTurn && (
             <span className="text-xs font-bold text-rose-300">
               تخلص من الكروت الزائدة عن 7 لانتقال الدور تلقائياً
