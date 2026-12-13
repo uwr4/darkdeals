@@ -222,9 +222,14 @@ export default function App() {
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
     if (standalone) setIsInstalled(true);
 
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+
     const onBeforeInstall = (e: Event) => {
       e.preventDefault();
       setInstallPrompt(e as BeforeInstallPromptEvent);
+      setInstallTip('');
     };
 
     const onAppInstalled = () => {

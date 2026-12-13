@@ -1,0 +1,16 @@
+{
+  "name": "Dark Deals",
+  "short_name": "Dark Deals",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#060B19",
+  "theme_color": "#0B152C",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
