@@ -13,6 +13,8 @@ const io = new Server(server, {
   cors: { origin: '*', methods: ['GET', 'POST'] },
 });
 
+const WIN_SETS_REQUIRED = 5;
+
 type CardKind = 'MONEY' | 'PROPERTY' | 'ACTION';
 
 type PropertyColor =
@@ -34,7 +36,13 @@ type ActionType =
   | 'DEAL_BREAKER'
   | 'RENT'
   | 'DOUBLE_THE_RENT'
-  | 'JUST_SAY_NO';
+  | 'JUST_SAY_NO'
+  | 'MARKET_SHUFFLE'
+  | 'SHADOW_SWAP'
+  | 'LOCK_BREAKER'
+  | 'RENT_BLACKOUT'
+  | 'NIGHT_RAID'
+  | 'DARK_CONTRACT';
 
 interface Card {
   id: string;
@@ -67,7 +75,9 @@ interface PlayerInfo {
   hand: Card[];
   bank: Card[];
   properties: Partial<Record<PropertyColor, Card[]>>;
+  lockedColors: PropertyColor[];
   rentMultiplier: number;
+  rentBlackout: boolean;
 }
 
 interface LogEntry {
@@ -115,10 +125,20 @@ function shuffle<T>(arr: T[]): T[] {
   return copy;
 }
 
-function buildDeck(): Card[] {
+function getDeckMultiplier(playerCount: number): number {
+  if (playerCount <= 2) return 1;
+  if (playerCount === 3) return 2;
+  if (playerCount === 4) return 2;
+  return 3;
+}
+
+function buildDeck(playerCount = 2): Card[] {
+  const mult = getDeckMultiplier(playerCount);
   const cards: Card[] = [];
+
   const pushMany = (count: number, factory: () => Omit<Card, 'id'>) => {
-    for (let i = 0; i < count; i++) {
+    const total = count * mult;
+    for (let i = 0; i < total; i++) {
       cards.push({ id: crypto.randomUUID(), ...factory() });
     }
   };
@@ -132,54 +152,44 @@ function buildDeck(): Card[] {
   pushMany(1, () => ({ title: '10M', kind: 'MONEY', value: 10 }));
 
   // عقارات سعودية: أحياء ومحطات
-  cards.push({ id: crypto.randomUUID(), title: 'حي النسيم', kind: 'PROPERTY', value: 1, color: 'BROWN' });
-  cards.push({ id: crypto.randomUUID(), title: 'محطة الجنوب', kind: 'PROPERTY', value: 1, color: 'BROWN' });
+  pushMany(1, () => ({ title: 'حي النسيم', kind: 'PROPERTY', value: 1, color: 'BROWN' }));
+  pushMany(1, () => ({ title: 'محطة الجنوب', kind: 'PROPERTY', value: 1, color: 'BROWN' }));
 
-  cards.push({ id: crypto.randomUUID(), title: 'حي الروضة', kind: 'PROPERTY', value: 1, color: 'LIGHT_BLUE' });
-  cards.push({ id: crypto.randomUUID(), title: 'حي الشاطئ', kind: 'PROPERTY', value: 1, color: 'LIGHT_BLUE' });
-  cards.push({ id: crypto.randomUUID(), title: 'محطة قطار الحرمين', kind: 'PROPERTY', value: 2, color: 'LIGHT_BLUE' });
+  pushMany(1, () => ({ title: 'حي الروضة', kind: 'PROPERTY', value: 1, color: 'LIGHT_BLUE' }));
+  pushMany(1, () => ({ title: 'حي الشاطئ', kind: 'PROPERTY', value: 1, color: 'LIGHT_BLUE' }));
+  pushMany(1, () => ({ title: 'محطة قطار الحرمين', kind: 'PROPERTY', value: 2, color: 'LIGHT_BLUE' }));
 
-  cards.push({ id: crypto.randomUUID(), title: 'حي الحمراء', kind: 'PROPERTY', value: 2, color: 'PINK' });
-  cards.push({ id: crypto.randomUUID(), title: 'حي العزيزية', kind: 'PROPERTY', value: 2, color: 'PINK' });
-  cards.push({ id: crypto.randomUUID(), title: 'محطة السليمانية', kind: 'PROPERTY', value: 2, color: 'PINK' });
+  pushMany(1, () => ({ title: 'حي الحمراء', kind: 'PROPERTY', value: 2, color: 'PINK' }));
+  pushMany(1, () => ({ title: 'حي العزيزية', kind: 'PROPERTY', value: 2, color: 'PINK' }));
+  pushMany(1, () => ({ title: 'محطة السليمانية', kind: 'PROPERTY', value: 2, color: 'PINK' }));
 
-  cards.push({ id: crypto.randomUUID(), title: 'حي الفيصلية', kind: 'PROPERTY', value: 2, color: 'ORANGE' });
-  cards.push({ id: crypto.randomUUID(), title: 'حي الصفا', kind: 'PROPERTY', value: 2, color: 'ORANGE' });
-  cards.push({ id: crypto.randomUUID(), title: 'محطة مترو الشرق', kind: 'PROPERTY', value: 2, color: 'ORANGE' });
+  pushMany(1, () => ({ title: 'حي الفيصلية', kind: 'PROPERTY', value: 2, color: 'ORANGE' }));
+  pushMany(1, () => ({ title: 'حي الصفا', kind: 'PROPERTY', value: 2, color: 'ORANGE' }));
+  pushMany(1, () => ({ title: 'محطة مترو الشرق', kind: 'PROPERTY', value: 2, color: 'ORANGE' }));
 
-  cards.push({ id: crypto.randomUUID(), title: 'حي الياسمين', kind: 'PROPERTY', value: 3, color: 'RED' });
-  cards.push({ id: crypto.randomUUID(), title: 'حي النرجس', kind: 'PROPERTY', value: 3, color: 'RED' });
-  cards.push({ id: crypto.randomUUID(), title: 'محطة مترو الشمال', kind: 'PROPERTY', value: 3, color: 'RED' });
+  pushMany(1, () => ({ title: 'حي الياسمين', kind: 'PROPERTY', value: 3, color: 'RED' }));
+  pushMany(1, () => ({ title: 'حي النرجس', kind: 'PROPERTY', value: 3, color: 'RED' }));
+  pushMany(1, () => ({ title: 'محطة مترو الشمال', kind: 'PROPERTY', value: 3, color: 'RED' }));
 
-  cards.push({ id: crypto.randomUUID(), title: 'حي الملقا', kind: 'PROPERTY', value: 3, color: 'YELLOW' });
-  cards.push({ id: crypto.randomUUID(), title: 'حي السلامة', kind: 'PROPERTY', value: 3, color: 'YELLOW' });
-  cards.push({ id: crypto.randomUUID(), title: 'محطة المطار', kind: 'PROPERTY', value: 3, color: 'YELLOW' });
+  pushMany(1, () => ({ title: 'حي الملقا', kind: 'PROPERTY', value: 3, color: 'YELLOW' }));
+  pushMany(1, () => ({ title: 'حي السلامة', kind: 'PROPERTY', value: 3, color: 'YELLOW' }));
+  pushMany(1, () => ({ title: 'محطة المطار', kind: 'PROPERTY', value: 3, color: 'YELLOW' }));
 
-  cards.push({ id: crypto.randomUUID(), title: 'حي السليمانية', kind: 'PROPERTY', value: 4, color: 'GREEN' });
-  cards.push({ id: crypto.randomUUID(), title: 'حي الخبر الشمالية', kind: 'PROPERTY', value: 4, color: 'GREEN' });
-  cards.push({ id: crypto.randomUUID(), title: 'محطة القطار السريع', kind: 'PROPERTY', value: 4, color: 'GREEN' });
+  pushMany(1, () => ({ title: 'حي السليمانية', kind: 'PROPERTY', value: 4, color: 'GREEN' }));
+  pushMany(1, () => ({ title: 'حي الخبر الشمالية', kind: 'PROPERTY', value: 4, color: 'GREEN' }));
+  pushMany(1, () => ({ title: 'محطة القطار السريع', kind: 'PROPERTY', value: 4, color: 'GREEN' }));
 
-  cards.push({ id: crypto.randomUUID(), title: 'حي العليا', kind: 'PROPERTY', value: 4, color: 'DARK_BLUE' });
-  cards.push({ id: crypto.randomUUID(), title: 'محطة مترو العليا المركزية', kind: 'PROPERTY', value: 5, color: 'DARK_BLUE' });
+  pushMany(1, () => ({ title: 'حي العليا', kind: 'PROPERTY', value: 4, color: 'DARK_BLUE' }));
+  pushMany(1, () => ({ title: 'محطة مترو العليا المركزية', kind: 'PROPERTY', value: 5, color: 'DARK_BLUE' }));
 
-  // أوراق الأكشن والأوراق السوداء القوية
+  // أوراق الأكشن وإعادة خلط السوق
   pushMany(5, () => ({ title: 'اسحب كرتين', kind: 'ACTION', value: 1, actionType: 'PASS_GO' }));
   pushMany(4, () => ({ title: 'تحصيل إيجار', kind: 'ACTION', value: 1, actionType: 'RENT' }));
-
-  pushMany(3, () => ({
-    title: '⚫ مضاعفة الإيجار السوداء (x2)',
+  pushMany(2, () => ({
+    title: 'إعادة خلط السوق',
     kind: 'ACTION',
     value: 2,
-    actionType: 'DOUBLE_THE_RENT',
-    isBlackCard: true,
-  }));
-
-  pushMany(3, () => ({
-    title: '⚫ صفقة قاضية (سرقة مجموعة)',
-    kind: 'ACTION',
-    value: 5,
-    actionType: 'DEAL_BREAKER',
-    isBlackCard: true,
+    actionType: 'MARKET_SHUFFLE',
   }));
 
   pushMany(3, () => ({
@@ -187,14 +197,6 @@ function buildDeck(): Card[] {
     kind: 'ACTION',
     value: 3,
     actionType: 'FORCED_DEAL',
-  }));
-
-  pushMany(3, () => ({
-    title: '⚫ حصار مالي (5M)',
-    kind: 'ACTION',
-    value: 4,
-    actionType: 'DEBT_COLLECTOR',
-    isBlackCard: true,
   }));
 
   pushMany(3, () => ({
@@ -209,6 +211,71 @@ function buildDeck(): Card[] {
     kind: 'ACTION',
     value: 3,
     actionType: 'SLY_DEAL',
+  }));
+
+  // أوراق الظلام السوداء
+  pushMany(3, () => ({
+    title: '⚫ مضاعفة الإيجار السوداء (x2)',
+    kind: 'ACTION',
+    value: 2,
+    actionType: 'DOUBLE_THE_RENT',
+    isBlackCard: true,
+  }));
+
+  pushMany(2, () => ({
+    title: '⚫ صفقة قاضية (سرقة مجموعة)',
+    kind: 'ACTION',
+    value: 5,
+    actionType: 'DEAL_BREAKER',
+    isBlackCard: true,
+  }));
+
+  pushMany(3, () => ({
+    title: '⚫ حصار مالي (5M)',
+    kind: 'ACTION',
+    value: 4,
+    actionType: 'DEBT_COLLECTOR',
+    isBlackCard: true,
+  }));
+
+  pushMany(2, () => ({
+    title: '⚫ صفقة الظل (تبديل البنك)',
+    kind: 'ACTION',
+    value: 4,
+    actionType: 'SHADOW_SWAP',
+    isBlackCard: true,
+  }));
+
+  pushMany(2, () => ({
+    title: '⚫ كسر القفل (سرقة مقفل)',
+    kind: 'ACTION',
+    value: 5,
+    actionType: 'LOCK_BREAKER',
+    isBlackCard: true,
+  }));
+
+  pushMany(2, () => ({
+    title: '⚫ حظر الإيجار',
+    kind: 'ACTION',
+    value: 3,
+    actionType: 'RENT_BLACKOUT',
+    isBlackCard: true,
+  }));
+
+  pushMany(2, () => ({
+    title: '⚫ غارة الليل (سحب كرت)',
+    kind: 'ACTION',
+    value: 3,
+    actionType: 'NIGHT_RAID',
+    isBlackCard: true,
+  }));
+
+  pushMany(2, () => ({
+    title: '⚫ عقد الظلام (3M ← 3 كروت)',
+    kind: 'ACTION',
+    value: 3,
+    actionType: 'DARK_CONTRACT',
+    isBlackCard: true,
   }));
 
   pushMany(4, () => ({
@@ -236,11 +303,20 @@ function drawCards(room: RoomInfo, player: PlayerInfo, count: number) {
 
 function addLog(room: RoomInfo, text: string) {
   room.logs.unshift({ id: crypto.randomUUID(), text });
-  if (room.logs.length > 40) room.logs.pop();
+  if (room.logs.length > 50) room.logs.pop();
 }
 
 function isSetComplete(color: PropertyColor, cards: Card[] | undefined): boolean {
   return Boolean(cards && cards.length >= SET_REQUIREMENTS[color]);
+}
+
+function syncLockedSets(room: RoomInfo, player: PlayerInfo) {
+  for (const [color, cards] of Object.entries(player.properties) as [PropertyColor, Card[] | undefined][]) {
+    if (isSetComplete(color, cards) && !player.lockedColors.includes(color)) {
+      player.lockedColors.push(color);
+      addLog(room, `🔒 تم قفل مجموعة (${color}) لدى ${player.name} وحمايتها من الصفقات العادية!`);
+    }
+  }
 }
 
 function getCompletedSetsCount(properties: Partial<Record<PropertyColor, Card[]>>): number {
@@ -269,10 +345,11 @@ function calculateRentAmount(properties: Partial<Record<PropertyColor, Card[]>>,
   return base * multiplier;
 }
 
-function findFirstIncompleteProperty(
-  properties: Partial<Record<PropertyColor, Card[]>>
+function findFirstUnlockedIncompleteProperty(
+  player: PlayerInfo
 ): { color: PropertyColor; index: number } | null {
-  for (const [color, pCards] of Object.entries(properties) as [PropertyColor, Card[] | undefined][]) {
+  for (const [color, pCards] of Object.entries(player.properties) as [PropertyColor, Card[] | undefined][]) {
+    if (player.lockedColors.includes(color)) continue;
     if (pCards && pCards.length > 0 && !isSetComplete(color, pCards)) {
       return { color, index: pCards.length - 1 };
     }
@@ -280,19 +357,29 @@ function findFirstIncompleteProperty(
   return null;
 }
 
-function findFirstCompleteSetColor(
-  properties: Partial<Record<PropertyColor, Card[]>>
-): PropertyColor | null {
-  for (const [color, pCards] of Object.entries(properties) as [PropertyColor, Card[] | undefined][]) {
+function findFirstUnlockedCompleteSetColor(player: PlayerInfo): PropertyColor | null {
+  for (const [color, pCards] of Object.entries(player.properties) as [PropertyColor, Card[] | undefined][]) {
+    if (player.lockedColors.includes(color)) continue;
+    if (isSetComplete(color, pCards)) return color;
+  }
+  return null;
+}
+
+function findFirstCompleteSetColor(player: PlayerInfo): PropertyColor | null {
+  for (const [color, pCards] of Object.entries(player.properties) as [PropertyColor, Card[] | undefined][]) {
     if (isSetComplete(color, pCards)) return color;
   }
   return null;
 }
 
 function checkWinner(room: RoomInfo, player: PlayerInfo): boolean {
-  if (getCompletedSetsCount(player.properties) >= 3) {
+  syncLockedSets(room, player);
+  if (getCompletedSetsCount(player.properties) >= WIN_SETS_REQUIRED) {
     room.winnerId = player.id;
-    addLog(room, `🏆 فاز ${player.name} باللعبة بعد إكمال 3 مجموعات عقارية!`);
+    addLog(
+      room,
+      `🏆 فاز ${player.name} باللعبة بعد إكمال وقفل ${WIN_SETS_REQUIRED} مجموعات عقارية!`
+    );
     return true;
   }
   return false;
@@ -311,6 +398,37 @@ function tryBlockWithJustSayNo(
   room.discardPile.push(jsnCard);
   addLog(room, `🛡️ تصدى ${victim.name} لـ (${actionLabel}) من ${attacker.name} بكرت "ارفض!"`);
   return true;
+}
+
+function payBankAmount(
+  room: RoomInfo,
+  payer: PlayerInfo,
+  amount: number,
+  receiver?: PlayerInfo
+): { paid: number; enough: boolean } {
+  const bankSum = payer.bank.reduce((sum, c) => sum + c.value, 0);
+  if (bankSum < amount) {
+    return { paid: 0, enough: false };
+  }
+
+  let remaining = amount;
+  const keptBank: Card[] = [];
+
+  for (const card of payer.bank) {
+    if (remaining > 0) {
+      remaining -= card.value;
+      if (receiver) {
+        receiver.bank.push(card);
+      } else {
+        room.discardPile.push(card);
+      }
+    } else {
+      keptBank.push(card);
+    }
+  }
+
+  payer.bank = keptBank;
+  return { paid: amount, enough: true };
 }
 
 function collectMoneyFromPlayer(
@@ -347,8 +465,10 @@ function syncRoom(room: RoomInfo) {
     bank: p.bank,
     bankTotal: p.bank.reduce((sum, c) => sum + c.value, 0),
     properties: p.properties,
+    lockedColors: p.lockedColors,
     completedSetsCount: getCompletedSetsCount(p.properties),
     rentMultiplier: p.rentMultiplier,
+    rentBlackout: p.rentBlackout,
   }));
 
   for (const p of room.players) {
@@ -358,6 +478,7 @@ function syncRoom(room: RoomInfo) {
       hostId: room.hostId,
       started: room.started,
       winnerId: room.winnerId,
+      winSetsRequired: WIN_SETS_REQUIRED,
       currentTurnPlayerId: currentPlayer?.id ?? '',
       actionsRemaining: room.actionsRemaining,
       mustDiscard: room.mustDiscard,
@@ -382,6 +503,7 @@ function startNextTurn(room: RoomInfo) {
   if (!next) return;
 
   next.rentMultiplier = 1;
+  next.rentBlackout = false;
   const drawCount = next.hand.length === 0 ? 5 : 2;
   drawCards(room, next, drawCount);
   addLog(room, `الدور الآن عند ${next.name} (سحب ${drawCount} كروت)`);
@@ -438,6 +560,10 @@ function runBotTurn(room: RoomInfo, bot: PlayerInfo) {
       const rentDue = calculateRentAmount(bot.properties, bot.rentMultiplier);
       const target = room.players.find((p) => p.id !== bot.id);
       if (rentIdx !== -1 && rentDue > 0 && target) {
+        if (target.rentBlackout) {
+          addLog(room, `🚫 ${target.name} محمي بحظر الإيجار ولا يدفع إيجاراً لـ ${bot.name}`);
+          break;
+        }
         const [card] = bot.hand.splice(rentIdx, 1);
         if (card) {
           room.discardPile.push(card);
@@ -484,7 +610,7 @@ function initGameMatch(room: RoomInfo) {
   const firstPlayer = room.players[0];
   if (!firstPlayer) return;
 
-  room.deck = buildDeck();
+  room.deck = buildDeck(room.players.length);
   room.discardPile = [];
   delete room.winnerId;
   room.started = true;
@@ -496,12 +622,17 @@ function initGameMatch(room: RoomInfo) {
     p.hand = [];
     p.bank = [];
     p.properties = {};
+    p.lockedColors = [];
     p.rentMultiplier = 1;
+    p.rentBlackout = false;
     drawCards(room, p, 5);
   }
 
   drawCards(room, firstPlayer, 2);
-  addLog(room, `بدأت الجولة! الدور عند ${firstPlayer.name}`);
+  addLog(
+    room,
+    `بدأت الجولة! الفوز يتطلب إكمال وقفل ${WIN_SETS_REQUIRED} مجموعات • الدور عند ${firstPlayer.name}`
+  );
   syncRoom(room);
 
   if (firstPlayer.isBot) {
@@ -531,7 +662,9 @@ io.on('connection', (socket) => {
           hand: [],
           bank: [],
           properties: {},
+          lockedColors: [],
           rentMultiplier: 1,
+          rentBlackout: false,
         },
       ],
       currentTurnIndex: 0,
@@ -587,7 +720,9 @@ io.on('connection', (socket) => {
       hand: [],
       bank: [],
       properties: {},
+      lockedColors: [],
       rentMultiplier: 1,
+      rentBlackout: false,
     });
 
     addLog(room, `انضم ${name} إلى الغرفة`);
@@ -617,7 +752,9 @@ io.on('connection', (socket) => {
       hand: [],
       bank: [],
       properties: {},
+      lockedColors: [],
       rentMultiplier: 1,
+      rentBlackout: false,
     });
 
     addLog(room, `تمت إضافة بوت ذكي ${botNumber} إلى الغرفة`);
@@ -648,7 +785,6 @@ io.on('connection', (socket) => {
       const [kickedPlayer] = room.players.splice(targetIdx, 1);
       if (!kickedPlayer) return;
 
-      // إرجاع كروت اللاعب المطرود إلى كومة الرمي حتى لا تضيع من اللعبة
       const returnedProps: Card[] = [];
       for (const cards of Object.values(kickedPlayer.properties)) {
         if (cards) returnedProps.push(...cards);
@@ -680,6 +816,7 @@ io.on('connection', (socket) => {
           const nextTurnPlayer = room.players[room.currentTurnIndex];
           if (nextTurnPlayer) {
             nextTurnPlayer.rentMultiplier = 1;
+            nextTurnPlayer.rentBlackout = false;
             const drawCount = nextTurnPlayer.hand.length === 0 ? 5 : 2;
             drawCards(room, nextTurnPlayer, drawCount);
             addLog(room, `الدور الآن عند ${nextTurnPlayer.name} (سحب ${drawCount} كروت)`);
@@ -786,6 +923,27 @@ io.on('connection', (socket) => {
           room.actionsRemaining--;
           drawCards(room, current, 2);
           addLog(room, `لعب ${current.name} "اسحب كرتين" وسحب كرتين إضافيين`);
+        } else if (card.actionType === 'MARKET_SHUFFLE') {
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
+          room.actionsRemaining--;
+          room.deck = shuffle([...room.deck, ...room.discardPile]);
+          room.discardPile = [];
+          drawCards(room, current, 2);
+          addLog(room, `🔀 أعاد ${current.name} خلط السوق بالكامل وسحب كرتين إضافيين!`);
+        } else if (card.actionType === 'DARK_CONTRACT') {
+          const payment = payBankAmount(room, current, 3);
+          if (!payment.enough) {
+            socket.emit('action:error', { message: 'تحتاج إلى 3M في بنكك لتفعيل عقد الظلام' });
+            return;
+          }
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
+          room.actionsRemaining--;
+          drawCards(room, current, 3);
+          addLog(room, `⚫ أبرم ${current.name} عقد الظلام ودفع 3M مقابل سحب 3 كروت!`);
         } else if (card.actionType === 'DOUBLE_THE_RENT') {
           const [actionCard] = current.hand.splice(cardIndex, 1);
           if (!actionCard) return;
@@ -793,6 +951,85 @@ io.on('connection', (socket) => {
           room.actionsRemaining--;
           current.rentMultiplier *= 2;
           addLog(room, `⚡ فعّل ${current.name} مضاعفة الإيجار (x${current.rentMultiplier}) لكرت الإيجار القادم!`);
+        } else if (card.actionType === 'RENT_BLACKOUT') {
+          const target = room.players.find((p) => p.id === data.targetPlayerId && p.id !== current.id);
+          if (!target) {
+            socket.emit('action:error', { message: 'اختر الخصم المستهدف لحظر الإيجار عليه' });
+            return;
+          }
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
+          room.actionsRemaining--;
+          if (!tryBlockWithJustSayNo(room, target, current, 'حظر الإيجار')) {
+            target.rentBlackout = true;
+            addLog(room, `⚫ فرض ${current.name} حظر الإيجار على ${target.name} حتى دوره القادم!`);
+          }
+        } else if (card.actionType === 'SHADOW_SWAP') {
+          const target = room.players.find((p) => p.id === data.targetPlayerId && p.id !== current.id);
+          if (!target) {
+            socket.emit('action:error', { message: 'اختر الخصم المستهدف لتبديل البنك معه' });
+            return;
+          }
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
+          room.actionsRemaining--;
+          if (!tryBlockWithJustSayNo(room, target, current, 'صفقة الظل')) {
+            const tempBank = current.bank;
+            current.bank = target.bank;
+            target.bank = tempBank;
+            addLog(room, `⚫ نفّذ ${current.name} صفقة الظل وبادل كامل رصيد البنك مع ${target.name}!`);
+          }
+        } else if (card.actionType === 'NIGHT_RAID') {
+          const target = room.players.find((p) => p.id === data.targetPlayerId && p.id !== current.id);
+          if (!target) {
+            socket.emit('action:error', { message: 'اختر الخصم المستهدف لغارة الليل' });
+            return;
+          }
+          if (target.hand.length === 0) {
+            socket.emit('action:error', { message: 'يد هذا الخصم فارغة' });
+            return;
+          }
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
+          room.actionsRemaining--;
+          if (!tryBlockWithJustSayNo(room, target, current, 'غارة الليل')) {
+            const randIdx = Math.floor(Math.random() * target.hand.length);
+            const [stolenHandCard] = target.hand.splice(randIdx, 1);
+            if (stolenHandCard) {
+              current.hand.push(stolenHandCard);
+              addLog(room, `⚫ شنّ ${current.name} غارة الليل وسحب ورقة من يد ${target.name}!`);
+            }
+          }
+        } else if (card.actionType === 'LOCK_BREAKER') {
+          const target = room.players.find((p) => p.id === data.targetPlayerId && p.id !== current.id);
+          if (!target) {
+            socket.emit('action:error', { message: 'اختر الخصم المستهدف لكسر قفل مجموعته' });
+            return;
+          }
+          const completeColor = findFirstCompleteSetColor(target);
+          if (!completeColor) {
+            socket.emit('action:error', { message: 'هذا الخصم لا يملك أي مجموعة عقارية مكتملة' });
+            return;
+          }
+          const [actionCard] = current.hand.splice(cardIndex, 1);
+          if (!actionCard) return;
+          room.discardPile.push(actionCard);
+          room.actionsRemaining--;
+          if (!tryBlockWithJustSayNo(room, target, current, 'كسر القفل')) {
+            target.lockedColors = target.lockedColors.filter((c) => c !== completeColor);
+            const stolenSet = target.properties[completeColor] || [];
+            delete target.properties[completeColor];
+            if (!current.properties[completeColor]) current.properties[completeColor] = [];
+            current.properties[completeColor]!.push(...stolenSet);
+            addLog(
+              room,
+              `⚫ كسر ${current.name} قفل مجموعة (${completeColor}) لدى ${target.name} وسرقها بالكامل!`
+            );
+            checkWinner(room, current);
+          }
         } else if (card.actionType === 'RENT') {
           const rentDue = calculateRentAmount(current.properties, current.rentMultiplier);
           if (rentDue <= 0) {
@@ -802,6 +1039,10 @@ io.on('connection', (socket) => {
           const target = room.players.find((p) => p.id === data.targetPlayerId && p.id !== current.id);
           if (!target) {
             socket.emit('action:error', { message: 'اختر الخصم المستهدف لتحصيل الإيجار' });
+            return;
+          }
+          if (target.rentBlackout) {
+            socket.emit('action:error', { message: `${target.name} محمي بحظر الإيجار حالياً` });
             return;
           }
 
@@ -822,9 +1063,11 @@ io.on('connection', (socket) => {
             return;
           }
 
-          const completeColor = findFirstCompleteSetColor(target.properties);
+          const completeColor = findFirstUnlockedCompleteSetColor(target);
           if (!completeColor) {
-            socket.emit('action:error', { message: 'هذا الخصم لا يملك أي مجموعة عقارية مكتملة' });
+            socket.emit('action:error', {
+              message: 'لا توجد مجموعة مكتملة غير مقفلة لدى هذا الخصم (المجموعات المقفلة تحتاج كسر القفل)',
+            });
             return;
           }
 
@@ -848,15 +1091,15 @@ io.on('connection', (socket) => {
             return;
           }
 
-          const myProp = findFirstIncompleteProperty(current.properties);
+          const myProp = findFirstUnlockedIncompleteProperty(current);
           if (!myProp) {
-            socket.emit('action:error', { message: 'تحتاج إلى عقار غير مكتمل لديك لتتمكن من المبادلة' });
+            socket.emit('action:error', { message: 'تحتاج إلى عقار غير مكتمل وغير مقفل لديك للمبادلة' });
             return;
           }
 
-          const targetProp = findFirstIncompleteProperty(target.properties);
+          const targetProp = findFirstUnlockedIncompleteProperty(target);
           if (!targetProp) {
-            socket.emit('action:error', { message: 'الخصم لا يملك عقاراً غير مكتمل للمبادلة' });
+            socket.emit('action:error', { message: 'الخصم لا يملك عقاراً غير مكتمل وغير مقفل للمبادلة' });
             return;
           }
 
@@ -901,6 +1144,10 @@ io.on('connection', (socket) => {
 
           for (const other of room.players) {
             if (other.id === current.id) continue;
+            if (other.rentBlackout) {
+              addLog(room, `🚫 ${other.name} محمي بحظر الإيجار ولا يدفع لـ ${current.name}`);
+              continue;
+            }
             if (tryBlockWithJustSayNo(room, other, current, 'عيد ميلادي')) continue;
             const paid = collectMoneyFromPlayer(room, other, current, 2);
             addLog(room, `دفع ${other.name} مبلغ ${paid}M لـ ${current.name}`);
@@ -909,6 +1156,10 @@ io.on('connection', (socket) => {
           const target = room.players.find((p) => p.id === data.targetPlayerId && p.id !== current.id);
           if (!target) {
             socket.emit('action:error', { message: 'اختر لاعباً مستهدفاً أولاً' });
+            return;
+          }
+          if (target.rentBlackout) {
+            socket.emit('action:error', { message: `${target.name} محمي بحظر الإيجار حالياً` });
             return;
           }
 
@@ -928,9 +1179,9 @@ io.on('connection', (socket) => {
             return;
           }
 
-          const stolen = findFirstIncompleteProperty(target.properties);
+          const stolen = findFirstUnlockedIncompleteProperty(target);
           if (!stolen) {
-            socket.emit('action:error', { message: 'هذا اللاعب لا يملك عقاراً غير مكتمل لسرقته' });
+            socket.emit('action:error', { message: 'لا يوجد عقار غير مكتمل وغير مقفل لدى هذا اللاعب' });
             return;
           }
 

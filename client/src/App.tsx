@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import {
   Building2,
@@ -17,9 +17,77 @@ import {
   XCircle,
   Flame,
   UserX,
+  Volume2,
+  VolumeX,
+  Lock,
 } from 'lucide-react';
 
 const SERVER_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:4000';
+
+type SoundCue = 'card' | 'property' | 'lock' | 'dark' | 'kick' | 'win';
+
+function createSoundPlayer() {
+  let ctx: AudioContext | null = null;
+
+  const ensureCtx = () => {
+    if (typeof window === 'undefined') return null;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!ctx) ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+    return ctx;
+  };
+
+  const tone = (
+    c: AudioContext,
+    freq: number,
+    duration: number,
+    delay = 0,
+    type: OscillatorType = 'triangle',
+    gainPeak = 0.08
+  ) => {
+    const start = c.currentTime + delay;
+    const osc = c.createOscillator();
+    const gain = c.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, start);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(gainPeak, start + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    osc.connect(gain);
+    gain.connect(c.destination);
+    osc.start(start);
+    osc.stop(start + duration + 0.02);
+  };
+
+  return (cue: SoundCue, muted: boolean) => {
+    if (muted) return;
+    const c = ensureCtx();
+    if (!c) return;
+
+    if (cue === 'card') {
+      tone(c, 520, 0.09, 0, 'sine', 0.06);
+    } else if (cue === 'property') {
+      tone(c, 440, 0.1, 0, 'triangle', 0.07);
+      tone(c, 660, 0.12, 0.07, 'triangle', 0.07);
+    } else if (cue === 'lock') {
+      tone(c, 330, 0.11, 0, 'square', 0.05);
+      tone(c, 494, 0.14, 0.08, 'triangle', 0.07);
+    } else if (cue === 'dark') {
+      tone(c, 220, 0.18, 0, 'sawtooth', 0.06);
+      tone(c, 165, 0.22, 0.1, 'sawtooth', 0.05);
+    } else if (cue === 'kick') {
+      tone(c, 280, 0.12, 0, 'sawtooth', 0.06);
+      tone(c, 140, 0.18, 0.09, 'sawtooth', 0.06);
+    } else if (cue === 'win') {
+      tone(c, 523.25, 0.14, 0, 'triangle', 0.08);
+      tone(c, 659.25, 0.14, 0.12, 'triangle', 0.08);
+      tone(c, 783.99, 0.22, 0.24, 'triangle', 0.09);
+    }
+  };
+}
 
 type CardKind = 'MONEY' | 'PROPERTY' | 'ACTION';
 type PropertyColor =
@@ -41,7 +109,13 @@ type ActionType =
   | 'DEAL_BREAKER'
   | 'RENT'
   | 'DOUBLE_THE_RENT'
-  | 'JUST_SAY_NO';
+  | 'JUST_SAY_NO'
+  | 'MARKET_SHUFFLE'
+  | 'SHADOW_SWAP'
+  | 'LOCK_BREAKER'
+  | 'RENT_BLACKOUT'
+  | 'NIGHT_RAID'
+  | 'DARK_CONTRACT';
 
 interface Card {
   id: string;
@@ -62,8 +136,10 @@ interface PublicPlayer {
   bank: Card[];
   bankTotal: number;
   properties: Partial<Record<PropertyColor, Card[]>>;
+  lockedColors?: PropertyColor[];
   completedSetsCount: number;
   rentMultiplier?: number;
+  rentBlackout?: boolean;
 }
 
 interface GameState {
@@ -71,6 +147,7 @@ interface GameState {
   hostId: string;
   started: boolean;
   winnerId?: string;
+  winSetsRequired?: number;
   currentTurnPlayerId: string;
   actionsRemaining: number;
   mustDiscard: boolean;
@@ -93,13 +170,19 @@ const COLOR_BADGES: Record<PropertyColor, { label: string; bg: string; req: numb
 
 const ACTION_DESCRIPTIONS: Partial<Record<ActionType, string>> = {
   PASS_GO: 'تسحب كرتين إضافيين فوراً',
+  MARKET_SHUFFLE: 'يعيد خلط السوق مع كومة الرمي وتسحب كرتين',
   RENT: 'تحصّل 2M / 4M / 7M إيجاراً من الخصم حسب عقاراتك',
   DOUBLE_THE_RENT: 'يضاعف قيمة كرت الإيجار القادم (x2)',
   FORCED_DEAL: 'يبادل عقارك غير المكتمل بعقار للخصم',
-  DEAL_BREAKER: 'يسرق مجموعة عقارية مكتملة بالكامل من الخصم!',
-  SLY_DEAL: 'يسرق عقاراً غير مكتمل من الخصم',
+  DEAL_BREAKER: 'يسرق مجموعة عقارية مكتملة غير مقفلة من الخصم',
+  SLY_DEAL: 'يسرق عقاراً غير مكتمل وغير مقفل من الخصم',
   DEBT_COLLECTOR: 'يطلب 5M مباشرة من الخصم المستهدف',
   BIRTHDAY: 'يجمع 2M من كل لاعب آخر على الطاولة',
+  SHADOW_SWAP: 'يبدّل كامل رصيد البنك بينك وبين الخصم المستهدف',
+  LOCK_BREAKER: 'يكسر قفل مجموعة مكتملة للخصم ويسرقها بالكامل',
+  RENT_BLACKOUT: 'يمنع الخصم المستهدف من تحصيل الإيجار حتى دوره القادم',
+  NIGHT_RAID: 'يسحب ورقة عشوائية من يد الخصم المستهدف',
+  DARK_CONTRACT: 'تدفع 3M من بنكك مقابل سحب 3 كروت إضافية',
   JUST_SAY_NO: 'يصد أي هجوم أو دين تلقائياً عند استهدافك',
 };
 
@@ -113,6 +196,11 @@ export default function App() {
   const [state, setState] = useState<GameState | null>(null);
   const [targetId, setTargetId] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [muted, setMuted] = useState(false);
+
+  const playSoundRef = useRef(createSoundPlayer());
+  const prevTopLogIdRef = useRef<string | null>(null);
+  const prevWinnerIdRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     const s = io(SERVER_URL);
@@ -123,16 +211,11 @@ export default function App() {
       setPlayerId(data.playerId);
       setToken(data.token);
       setErrorMsg('');
-    });
-
-    s.on('room:joined', (data: { roomId: string; playerId: string; token: string }) => {
-      setRoomId(data.roomId);
-      setPlayerId(data.playerId);
-      setToken(data.token);
-      setErrorMsg('');
+      playSoundRef.current('card', muted);
     });
 
     s.on('room:kicked', (data?: { reason?: string }) => {
+      playSoundRef.current('kick', muted);
       setState(null);
       setRoomId('');
       setPlayerId('');
@@ -146,6 +229,22 @@ export default function App() {
       setState(newState);
       setRoomId(newState.roomId);
       setErrorMsg('');
+
+      if (newState.winnerId && newState.winnerId !== prevWinnerIdRef.current) {
+        playSoundRef.current('win', muted);
+      } else {
+        const topLog = newState.logs[0];
+        if (topLog && topLog.id !== prevTopLogIdRef.current) {
+          const txt = topLog.text;
+          if (txt.includes('🔒')) playSoundRef.current('lock', muted);
+          else if (txt.includes('⚫') || txt.includes('🔀')) playSoundRef.current('dark', muted);
+          else if (txt.includes('أنزل')) playSoundRef.current('property', muted);
+          else playSoundRef.current('card', muted);
+        }
+      }
+
+      prevWinnerIdRef.current = newState.winnerId;
+      prevTopLogIdRef.current = newState.logs[0]?.id ?? null;
     });
 
     s.on('action:error', (err: { message: string }) => {
@@ -156,8 +255,9 @@ export default function App() {
     return () => {
       s.disconnect();
     };
-  }, []);
+  }, [muted]);
 
+  const winTarget = state?.winSetsRequired ?? 5;
   const me = state?.players.find((p) => p.id === playerId);
   const opponents = state?.players.filter((p) => p.id !== playerId) || [];
   const isMyTurn = state?.currentTurnPlayerId === playerId;
@@ -187,6 +287,7 @@ export default function App() {
 
   const handleKickPlayer = (targetPlayerId: string) => {
     if (!isHost || !targetPlayerId || targetPlayerId === playerId) return;
+    playSoundRef.current('kick', muted);
     socket?.emit('room:kick', { roomId, token, targetPlayerId });
   };
 
@@ -195,6 +296,7 @@ export default function App() {
   };
 
   const handleRestart = () => {
+    prevWinnerIdRef.current = undefined;
     socket?.emit('game:restart', { roomId, token });
   };
 
@@ -216,6 +318,18 @@ export default function App() {
     socket?.emit('turn:pass', { roomId, token });
   };
 
+  const soundToggleButton = (
+    <button
+      type="button"
+      onClick={() => setMuted((prev) => !prev)}
+      className="rounded-xl bg-slate-200/10 hover:bg-slate-200/20 border border-slate-200/15 text-slate-200 px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+      title={muted ? 'تشغيل المؤثرات الصوتية' : 'كتم المؤثرات الصوتية'}
+    >
+      {muted ? <VolumeX className="w-4 h-4 text-rose-300" /> : <Volume2 className="w-4 h-4 text-sky-300" />}
+      <span>{muted ? 'الصوت مكتوم' : 'الصوت مفعّل'}</span>
+    </button>
+  );
+
   if (!state) {
     return (
       <div
@@ -223,6 +337,11 @@ export default function App() {
         className="min-h-screen bg-gradient-to-br from-[#060B19] via-[#0B152C] to-[#112042] text-slate-100 flex items-center justify-center p-4"
       >
         <div className="w-full max-w-md rounded-3xl bg-slate-900/75 border border-slate-200/15 backdrop-blur-xl p-8 shadow-2xl space-y-6">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] text-slate-400">الفوز: {winTarget} مجموعات مقفلة</span>
+            {soundToggleButton}
+          </div>
+
           <div className="text-center space-y-2">
             <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-sky-500/15 border border-sky-300/20 text-sky-300 mb-1">
               <Building2 className="w-7 h-7" />
@@ -231,7 +350,7 @@ export default function App() {
               Dark Deals
             </h1>
             <p className="text-sm text-slate-300/80">
-              اجمع 3 مجموعات من الأحياء والمحطات السعودية قبل خصومك للفوز!
+              أكمل واقفل {winTarget} مجموعات من الأحياء والمحطات السعودية قبل خصومك للفوز!
             </p>
           </div>
 
@@ -305,13 +424,16 @@ export default function App() {
                 صالة الانتظار • Dark Deals
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                شارك رمز الغرفة مع أصحابك أو أضف بوت ذكي للتجربة
+                يزيد حجم الورق تلقائياً مع زيادة اللاعبين • الفوز بـ {winTarget} مجموعات مقفلة
               </p>
             </div>
-            <div className="rounded-2xl bg-slate-200/10 border border-slate-200/20 px-4 py-2 text-center">
-              <div className="text-[10px] text-slate-300">رمز الغرفة</div>
-              <div className="text-xl font-black font-mono tracking-widest text-sky-300">
-                {state.roomId}
+            <div className="flex items-center gap-2">
+              {soundToggleButton}
+              <div className="rounded-2xl bg-slate-200/10 border border-slate-200/20 px-4 py-2 text-center">
+                <div className="text-[10px] text-slate-300">رمز الغرفة</div>
+                <div className="text-xl font-black font-mono tracking-widest text-sky-300">
+                  {state.roomId}
+                </div>
               </div>
             </div>
           </div>
@@ -408,7 +530,7 @@ export default function App() {
                 🏆 الفائز هو {winner.name}
               </p>
               <p className="text-xs text-slate-400">
-                أكمل 3 مجموعات عقارية بنجاح
+                أكمل وقفل {winTarget} مجموعات عقارية بنجاح
               </p>
             </div>
             {isHost ? (
@@ -428,7 +550,7 @@ export default function App() {
 
       {/* Top Bar */}
       <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-slate-900/70 border border-slate-200/15 px-5 py-3.5 backdrop-blur-md">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <span className="font-black text-slate-100 flex items-center gap-2">
             <Building2 className="w-5 h-5 text-sky-400" />
             Dark Deals
@@ -440,9 +562,14 @@ export default function App() {
             <Layers className="w-3.5 h-3.5 text-sky-300" />
             المتبقي: {state.deckCount}
           </span>
+          <span className="text-xs rounded-lg bg-amber-400/10 border border-amber-300/20 px-2.5 py-1 text-amber-300 font-semibold">
+            الفوز: {winTarget} مجموعات مقفلة
+          </span>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {soundToggleButton}
+
           {isMyTurn ? (
             <span className="rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 px-3.5 py-1.5 text-xs font-bold">
               دورك الآن • الحركات المتبقية: {state.actionsRemaining}
@@ -475,6 +602,7 @@ export default function App() {
       <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {opponents.map((opp) => {
           const isSelected = targetId === opp.id;
+          const locked = opp.lockedColors || [];
           return (
             <div
               key={opp.id}
@@ -485,21 +613,29 @@ export default function App() {
                   : 'bg-slate-900/55 border-slate-200/10 hover:border-slate-200/25'
               }`}
             >
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between mb-3 gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-bold text-sm text-slate-100">{opp.name}</span>
                   {isSelected && (
                     <span className="text-[10px] rounded-full bg-sky-500/20 text-sky-300 px-2 py-0.5 border border-sky-400/30">
                       الهدف المحدد
                     </span>
                   )}
+                  {opp.rentBlackout && (
+                    <span className="text-[10px] rounded-full bg-zinc-800 text-amber-300 px-2 py-0.5 border border-amber-400/30">
+                      حظر إيجار
+                    </span>
+                  )}
                 </div>
-                <div className="flex items-center gap-2 text-xs text-slate-300">
+                <div className="flex items-center gap-2 text-xs text-slate-300 shrink-0">
+                  <span className="text-sky-300 font-bold">
+                    {opp.completedSetsCount}/{winTarget}
+                  </span>
                   <span className="flex items-center gap-1 text-emerald-300 font-bold">
                     <Coins className="w-3.5 h-3.5" />
                     {opp.bankTotal}M
                   </span>
-                  <span>• {opp.handCount} كروت</span>
+                  <span>• {opp.handCount}</span>
                   {isHost && (
                     <button
                       type="button"
@@ -519,14 +655,17 @@ export default function App() {
 
               <div className="flex flex-wrap gap-1.5 min-h-[28px]">
                 {Object.entries(opp.properties).map(([color, cards]) => {
-                  const cfg = COLOR_BADGES[color as PropertyColor];
+                  const pColor = color as PropertyColor;
+                  const cfg = COLOR_BADGES[pColor];
                   const count = cards?.length || 0;
                   if (count === 0) return null;
+                  const isLocked = locked.includes(pColor);
                   return (
                     <span
                       key={color}
-                      className={`text-[11px] font-bold px-2.5 py-0.5 rounded-lg ${cfg.bg}`}
+                      className={`text-[11px] font-bold px-2.5 py-0.5 rounded-lg inline-flex items-center gap-1 ${cfg.bg}`}
                     >
+                      {isLocked && <Lock className="w-3 h-3" />}
                       {cfg.label} ({count}/{cfg.req})
                     </span>
                   );
@@ -544,11 +683,16 @@ export default function App() {
       <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 rounded-2xl bg-slate-900/75 border border-slate-200/15 p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/10 pb-3">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <h3 className="font-bold text-slate-100">ممتلكاتي وبنكي</h3>
               {me && (me.rentMultiplier || 1) > 1 && (
                 <span className="text-xs rounded-lg bg-amber-400/15 border border-amber-300/30 text-amber-300 px-2.5 py-0.5 font-bold">
                   ⚡ مضاعف الإيجار نشط (x{me.rentMultiplier})
+                </span>
+              )}
+              {me?.rentBlackout && (
+                <span className="text-xs rounded-lg bg-zinc-800 border border-amber-400/30 text-amber-300 px-2.5 py-0.5 font-bold">
+                  ⚫ حظر إيجار نشط عليك
                 </span>
               )}
             </div>
@@ -558,7 +702,7 @@ export default function App() {
                 البنك: {me?.bankTotal ?? 0}M
               </span>
               <span className="text-sky-300 font-bold">
-                المجموعات المكتملة: {me?.completedSetsCount ?? 0} / 3
+                المجموعات المقفلة: {me?.completedSetsCount ?? 0} / {winTarget}
               </span>
             </div>
           </div>
@@ -566,15 +710,17 @@ export default function App() {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             {me &&
               Object.entries(me.properties).map(([color, cards]) => {
-                const cfg = COLOR_BADGES[color as PropertyColor];
+                const pColor = color as PropertyColor;
+                const cfg = COLOR_BADGES[pColor];
                 const count = cards?.length || 0;
                 if (count === 0) return null;
                 const complete = count >= cfg.req;
+                const isLocked = Boolean(me.lockedColors?.includes(pColor));
                 return (
                   <div
                     key={color}
                     className={`rounded-xl p-3 border ${
-                      complete
+                      isLocked || complete
                         ? 'border-amber-300/50 bg-slate-800/90'
                         : 'border-slate-200/10 bg-slate-950/60'
                     }`}
@@ -587,9 +733,10 @@ export default function App() {
                         {count}/{cfg.req}
                       </span>
                     </div>
-                    {complete && (
-                      <div className="text-[10px] text-amber-300 font-bold mt-1">
-                        ★ مجموعة مكتملة
+                    {(isLocked || complete) && (
+                      <div className="text-[10px] text-amber-300 font-bold mt-1 flex items-center gap-1">
+                        <Lock className="w-3 h-3" />
+                        <span>مجموعة مقفلة</span>
                       </div>
                     )}
                   </div>
@@ -597,7 +744,7 @@ export default function App() {
               })}
             {(!me || Object.keys(me.properties).length === 0) && (
               <div className="col-span-full text-xs text-slate-400 py-4 text-center">
-                أنزل كروت الأحياء والمحطات السعودية من يدك لبناء مجموعاتك هنا
+                أنزل كروت الأحياء والمحطات السعودية من يدك لبناء وقفل {winTarget} مجموعات هنا
               </div>
             )}
           </div>
@@ -681,7 +828,7 @@ export default function App() {
                         }`}
                       >
                         {isBlack
-                          ? 'ورقة سوداء قوية'
+                          ? 'ورقة ظلام'
                           : isMoney
                           ? 'بنك / مال'
                           : isProperty
