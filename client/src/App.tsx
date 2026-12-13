@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   XCircle,
   Flame,
+  UserX,
 } from 'lucide-react';
 
 const SERVER_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:4000';
@@ -124,6 +125,23 @@ export default function App() {
       setErrorMsg('');
     });
 
+    s.on('room:joined', (data: { roomId: string; playerId: string; token: string }) => {
+      setRoomId(data.roomId);
+      setPlayerId(data.playerId);
+      setToken(data.token);
+      setErrorMsg('');
+    });
+
+    s.on('room:kicked', (data?: { reason?: string }) => {
+      setState(null);
+      setRoomId('');
+      setPlayerId('');
+      setToken('');
+      setTargetId('');
+      setErrorMsg(data?.reason || 'تم طردك من الغرفة بواسطة المضيف.');
+      setTimeout(() => setErrorMsg(''), 4500);
+    });
+
     s.on('state:sync', (newState: GameState) => {
       setState(newState);
       setRoomId(newState.roomId);
@@ -149,6 +167,8 @@ export default function App() {
   useEffect(() => {
     if (opponents.length > 0 && (!targetId || !opponents.some((o) => o.id === targetId))) {
       setTargetId(opponents[0].id);
+    } else if (opponents.length === 0 && targetId) {
+      setTargetId('');
     }
   }, [opponents, targetId]);
 
@@ -163,6 +183,11 @@ export default function App() {
 
   const handleAddBot = () => {
     socket?.emit('room:add_bot', { roomId, token });
+  };
+
+  const handleKickPlayer = (targetPlayerId: string) => {
+    if (!isHost || !targetPlayerId || targetPlayerId === playerId) return;
+    socket?.emit('room:kick', { roomId, token, targetPlayerId });
   };
 
   const handleStart = () => {
@@ -203,7 +228,7 @@ export default function App() {
               <Building2 className="w-7 h-7" />
             </div>
             <h1 className="text-2xl font-extrabold tracking-tight text-slate-50">
-              Game of Deals
+              Dark Deals
             </h1>
             <p className="text-sm text-slate-300/80">
               اجمع 3 مجموعات من الأحياء والمحطات السعودية قبل خصومك للفوز!
@@ -277,7 +302,7 @@ export default function App() {
             <div>
               <h2 className="text-lg font-bold text-slate-100 flex items-center gap-2">
                 <Users className="w-5 h-5 text-sky-400" />
-                صالة الانتظار
+                صالة الانتظار • Dark Deals
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
                 شارك رمز الغرفة مع أصحابك أو أضف بوت ذكي للتجربة
@@ -318,10 +343,22 @@ export default function App() {
                     </div>
                   </div>
                 </div>
-                <span className="text-xs text-emerald-400 flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  جاهز
-                </span>
+                <div className="flex items-center gap-2.5">
+                  <span className="text-xs text-emerald-400 flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    جاهز
+                  </span>
+                  {isHost && p.id !== state.hostId && (
+                    <button
+                      onClick={() => handleKickPlayer(p.id)}
+                      className="rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-rose-200 px-2.5 py-1 text-xs font-semibold flex items-center gap-1 transition cursor-pointer"
+                      title={`طرد ${p.name}`}
+                    >
+                      <UserX className="w-3.5 h-3.5" />
+                      طرد
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -394,7 +431,7 @@ export default function App() {
         <div className="flex items-center gap-3">
           <span className="font-black text-slate-100 flex items-center gap-2">
             <Building2 className="w-5 h-5 text-sky-400" />
-            Game of Deals
+            Dark Deals
           </span>
           <span className="text-xs rounded-lg bg-slate-200/10 px-2.5 py-1 font-mono text-sky-300">
             غرفة: {state.roomId}
@@ -463,6 +500,20 @@ export default function App() {
                     {opp.bankTotal}M
                   </span>
                   <span>• {opp.handCount} كروت</span>
+                  {isHost && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleKickPlayer(opp.id);
+                      }}
+                      className="rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-rose-200 px-2 py-0.5 text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer"
+                      title={`طرد ${opp.name}`}
+                    >
+                      <UserX className="w-3 h-3" />
+                      طرد
+                    </button>
+                  )}
                 </div>
               </div>
 

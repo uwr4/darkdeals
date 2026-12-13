@@ -484,7 +484,7 @@ function initGameMatch(room: RoomInfo) {
   const firstPlayer = room.players[0];
   if (!firstPlayer) return;
 
-room.deck = buildDeck();
+  room.deck = buildDeck();
   room.discardPile = [];
   delete room.winnerId;
   room.started = true;
@@ -623,6 +623,80 @@ io.on('connection', (socket) => {
     addLog(room, `تمت إضافة بوت ذكي ${botNumber} إلى الغرفة`);
     syncRoom(room);
   });
+
+  socket.on(
+    'room:kick',
+    (data: { roomId?: string; token?: string; targetPlayerId?: string } = {}) => {
+      const code = (data.roomId || '').trim().toUpperCase();
+      const room = rooms.get(code);
+      if (!room) return;
+
+      const host = room.players.find((p) => p.id === room.hostId);
+      if (!host || host.token !== data.token) {
+        socket.emit('action:error', { message: 'فقط مضيف الغرفة يمكنه طرد اللاعبين' });
+        return;
+      }
+
+      if (!data.targetPlayerId || data.targetPlayerId === host.id) {
+        socket.emit('action:error', { message: 'لا يمكنك طرد نفسك' });
+        return;
+      }
+
+      const targetIdx = room.players.findIndex((p) => p.id === data.targetPlayerId);
+      if (targetIdx === -1) return;
+
+      const [kickedPlayer] = room.players.splice(targetIdx, 1);
+      if (!kickedPlayer) return;
+
+      // إرجاع كروت اللاعب المطرود إلى كومة الرمي حتى لا تضيع من اللعبة
+      const returnedProps: Card[] = [];
+      for (const cards of Object.values(kickedPlayer.properties)) {
+        if (cards) returnedProps.push(...cards);
+      }
+      room.discardPile.push(...kickedPlayer.hand, ...kickedPlayer.bank, ...returnedProps);
+
+      if (!kickedPlayer.isBot && kickedPlayer.socketId) {
+        const targetSocket = io.sockets.sockets.get(kickedPlayer.socketId);
+        targetSocket?.leave(code);
+        io.to(kickedPlayer.socketId).emit('room:kicked', {
+          reason: 'تم طردك من الغرفة بواسطة المضيف.',
+        });
+      }
+
+      addLog(room, `🚫 قام ${host.name} بطرد ${kickedPlayer.name} من الغرفة`);
+
+      if (room.players.length === 0) {
+        rooms.delete(code);
+        return;
+      }
+
+      if (room.started && !room.winnerId) {
+        if (targetIdx < room.currentTurnIndex) {
+          room.currentTurnIndex = Math.max(0, room.currentTurnIndex - 1);
+        } else if (targetIdx === room.currentTurnIndex) {
+          room.currentTurnIndex = room.currentTurnIndex % room.players.length;
+          room.actionsRemaining = 3;
+          room.mustDiscard = false;
+          const nextTurnPlayer = room.players[room.currentTurnIndex];
+          if (nextTurnPlayer) {
+            nextTurnPlayer.rentMultiplier = 1;
+            const drawCount = nextTurnPlayer.hand.length === 0 ? 5 : 2;
+            drawCards(room, nextTurnPlayer, drawCount);
+            addLog(room, `الدور الآن عند ${nextTurnPlayer.name} (سحب ${drawCount} كروت)`);
+            if (nextTurnPlayer.isBot) {
+              runBotTurn(room, nextTurnPlayer);
+            }
+          }
+        } else {
+          room.currentTurnIndex = room.currentTurnIndex % room.players.length;
+        }
+      } else {
+        room.currentTurnIndex = room.currentTurnIndex % room.players.length;
+      }
+
+      syncRoom(room);
+    }
+  );
 
   socket.on('game:start', (data: { roomId?: string; token?: string } = {}) => {
     const room = rooms.get((data.roomId || '').trim().toUpperCase());
